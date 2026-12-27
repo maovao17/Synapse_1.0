@@ -1,8 +1,3 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
-
 generator client {
   provider = "prisma-client"
   output   = "../generated/prisma"
@@ -10,4 +5,104 @@ generator client {
 
 datasource db {
   provider = "sqlite"
+}
+
+model Agent {
+  id               String   @id @default(cuid())
+  name             String
+  description      String
+  ownerId          String
+  capabilitiesJson String   @default("[]")
+  permissionsJson  String   @default("[]")
+  status           String   @default("active")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  participations    TaskParticipation[]
+  submittedEvidence Evidence[]
+  trustEvents       TrustEvent[]
+  auditLogs         AuditLog[]
+}
+
+model Task {
+  id          String   @id @default(cuid())
+  title       String
+  description String
+  createdBy   String
+  status      String   @default("pending")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  participations TaskParticipation[]
+  evidence       Evidence[]
+}
+
+model TaskParticipation {
+  id            String    @id @default(cuid())
+  taskId        String
+  agentId       String
+  role          String
+  status        String    @default("assigned")
+  outputSummary String?
+  joinedAt      DateTime  @default(now())
+  completedAt   DateTime?
+
+  task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, agentId])
+  @@index([agentId])
+  @@index([taskId])
+}
+
+model Evidence {
+  id                 String   @id @default(cuid())
+  taskId             String
+  submittedByAgentId String?
+  evidenceType       String
+  content            String
+  sourceRef          String?
+  verified           Boolean  @default(false)
+  verificationNote   String?
+  createdAt          DateTime @default(now())
+
+  task        Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  submittedBy Agent? @relation(fields: [submittedByAgentId], references: [id], onDelete: SetNull)
+
+  trustEvents TrustEvent[]
+
+  @@index([taskId])
+  @@index([submittedByAgentId])
+}
+
+model TrustEvent {
+  id             String   @id @default(cuid())
+  subjectAgentId String
+  actorAgentId   String?
+  evidenceId     String?
+  eventType      String
+  scoreDelta     Float    @default(0)
+  rationale      String
+  createdAt      DateTime @default(now())
+
+  subject  Agent     @relation(fields: [subjectAgentId], references: [id], onDelete: Cascade)
+  evidence Evidence? @relation(fields: [evidenceId], references: [id], onDelete: SetNull)
+
+  @@index([subjectAgentId])
+  @@index([evidenceId])
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorAgentId String?
+  action       String
+  entityType   String
+  entityId     String
+  detailsJson  String   @default("{}")
+  createdAt    DateTime @default(now())
+
+  actor Agent? @relation(fields: [actorAgentId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorAgentId])
 }
