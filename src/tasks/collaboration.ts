@@ -1,5 +1,8 @@
+
 import { prisma } from "../db/client.js";
 import { z } from "zod";
+import { calculateEvidenceHash } from "../security/integrity.js";
+import { assertCanSubmitContribution } from "../security/authorization.js";
 
 const CreateTaskSchema = z.object({
   title: z.string().min(3).max(100),
@@ -34,6 +37,8 @@ export async function createTask(input: z.infer<typeof CreateTaskSchema>) {
   });
 }
 
+
+
 export async function assignAgent(input: z.infer<typeof AssignAgentSchema>) {
   const validated = AssignAgentSchema.parse(input);
 
@@ -67,40 +72,60 @@ export async function submitContribution(
 ) {
   const validated = ContributionSchema.parse(input);
 
-  const participation = await prisma.taskParticipation.findUnique({
-    where: {
-      taskId_agentId: {
-        taskId: validated.taskId,
-        agentId: validated.agentId,
-      },
-    },
-  });
+  await assertCanSubmitContribution(
+    validated.agentId,
+    validated.taskId
+  );
 
-  if (!participation || participation.status !== "assigned") {
-    throw new Error("Agent is not assigned to this task or already submitted");
-  }
+  const contentHash = calculateEvidenceHash(validated.evidenceContent);
 
   return prisma.$transaction(async (tx) => {
+    // Atomically claim the participation.
+    // Only one concurrent request can transition assigned -> completed.
+    const claim = await tx.taskParticipation.updateMany({
+      where: {
+        taskId: validated.taskId,
+        agentId: validated.agentId,
+        status: "assigned",
+        task: {
+          status: "pending",
+        },
+        agent: {
+          status: "active",
+        },
+      },
+      data: {
+        status: "completed",
+        outputSummary: validated.outputSummary,
+        completedAt: new Date(),
+      },
+    });
+
+    if (claim.count !== 1) {
+      throw new Error(
+        "Unauthorized: agent is not assigned, task is not pending, or contribution was already submitted"
+      );
+    }
+
+    const participation = await tx.taskParticipation.findUniqueOrThrow({
+      where: {
+        taskId_agentId: {
+          taskId: validated.taskId,
+          agentId: validated.agentId,
+        },
+      },
+    });
+
     const evidence = await tx.evidence.create({
       data: {
         taskId: validated.taskId,
         submittedByAgentId: validated.agentId,
         evidenceType: validated.evidenceType,
         content: validated.evidenceContent,
+        contentHash,
         ...(validated.sourceRef !== undefined
           ? { sourceRef: validated.sourceRef }
           : {}),
-      },
-    });
-
-    const updatedParticipation = await tx.taskParticipation.update({
-      where: {
-        id: participation.id,
-      },
-      data: {
-        status: "completed",
-        outputSummary: validated.outputSummary,
-        completedAt: new Date(),
       },
     });
 
@@ -113,45 +138,63 @@ export async function submitContribution(
         detailsJson: JSON.stringify({
           evidenceId: evidence.id,
           participationId: participation.id,
+          contentHash,
         }),
       },
     });
 
     return {
-      participation: updatedParticipation,
+      participation,
       evidence,
     };
   });
 }
 
+
 export async function completeTask(taskId: string) {
-  const task = await prisma.task.findUnique({
-    where: { id: taskId },
-    include: { participations: true },
-  });
+  return prisma.$transaction(async (tx) => {
+    const task = await tx.task.findUnique({
+      where: { id: taskId },
+      include: { participations: true },
+    });
 
-  if (!task) {
-    throw new Error("Task not found");
-  }
+    if (!task) {
+      throw new Error("Task not found");
+    }
 
-  if (task.status !== "pending") {
-    throw new Error("Task is not pending");
-  }
+    if (task.status !== "pending") {
+      throw new Error("Task is not pending");
+    }
 
-  if (task.participations.length < 3) {
-    throw new Error("Task requires at least three participating agents");
-  }
+    if (task.participations.length < 3) {
+      throw new Error("Task requires at least three participating agents");
+    }
 
-  const incomplete = task.participations.filter(
-    (participation) => participation.status !== "completed",
-  );
+    const incomplete = task.participations.filter(
+      (participation) => participation.status !== "completed",
+    );
 
-  if (incomplete.length > 0) {
-    throw new Error("All assigned agents must submit contributions first");
-  }
+    if (incomplete.length > 0) {
+      throw new Error("All assigned agents must submit contributions first");
+    }
 
-  return prisma.task.update({
-    where: { id: taskId },
-    data: { status: "completed" },
+    const result = await tx.task.updateMany({
+      where: {
+        id: taskId,
+        status: "pending",
+      },
+      data: {
+        status: "completed",
+      },
+    });
+
+    if (result.count !== 1) {
+      throw new Error("Task is not pending or has already been completed");
+    }
+
+    return tx.task.findUniqueOrThrow({
+      where: { id: taskId },
+    });
   });
 }
+
