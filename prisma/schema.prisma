@@ -65,6 +65,7 @@ model Evidence {
   verified           Boolean  @default(false)
   verificationNote   String?
   createdAt          DateTime @default(now())
+  contentHash        String?
 
   task        Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
   submittedBy Agent? @relation(fields: [submittedByAgentId], references: [id], onDelete: SetNull)

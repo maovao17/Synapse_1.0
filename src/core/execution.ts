@@ -1,15 +1,17 @@
-import { z } from "zod";
 import { prisma } from "../db/client.js";
-import { submitContribution, completeTask } from "../tasks/collaboration.js";
+import {
+  submitContribution,
+  completeTask,
+} from "../tasks/collaboration.js";
 
-const AgentOutputSchema = z.object({
-  outputSummary: z.string().min(10).max(5000),
-  evidenceContent: z.string().min(10).max(10000),
-  evidenceType: z.string().min(2).max(50).default("report"),
-  sourceRef: z.string().optional(),
-});
-
-export type AgentOutput = z.infer<typeof AgentOutputSchema>;
+export type PriorContribution = {
+  agentId: string;
+  agentName: string;
+  role: string;
+  outputSummary: string;
+  evidenceContent: string;
+  evidenceId: string;
+};
 
 export type AgentExecutionContext = {
   taskId: string;
@@ -20,16 +22,24 @@ export type AgentExecutionContext = {
   agentDescription: string;
   role: string;
   capabilities: string[];
+  priorContributions: PriorContribution[];
+};
+
+export type AgentOutput = {
+  outputSummary: string;
+  evidenceContent: string;
+  evidenceType: string;
+  sourceRef?: string;
 };
 
 export type AgentWorker = (
   context: AgentExecutionContext,
 ) => Promise<AgentOutput>;
 
-export async function executeTask(
+export const executeTask = async (
   taskId: string,
   worker: AgentWorker,
-) {
+) => {
   const task = await prisma.task.findUnique({
     where: { id: taskId },
     include: {
@@ -37,72 +47,70 @@ export async function executeTask(
         include: {
           agent: true,
         },
+        orderBy: {
+          joinedAt: "asc",
+        },
       },
     },
   });
 
   if (!task) {
-    throw new Error("Task not found");
+    throw new Error(`Task not found: ${taskId}`);
   }
 
   if (task.status !== "pending") {
-    throw new Error("Task is not pending");
+    throw new Error(`Task is not pending: ${task.status}`);
   }
 
-  if (task.participations.length < 3) {
-    throw new Error("Task requires at least three participating agents");
-  }
-
-  const results = [];
+  const results: PriorContribution[] = [];
 
   for (const participation of task.participations) {
     if (participation.status !== "assigned") {
       throw new Error(
-        `Agent ${participation.agent.name} is not in assigned state`,
+        `Agent ${participation.agent.name} is not assigned`,
       );
     }
+
+    const agent = participation.agent;
 
     const context: AgentExecutionContext = {
       taskId: task.id,
       taskTitle: task.title,
       taskDescription: task.description,
-      agentId: participation.agent.id,
-      agentName: participation.agent.name,
-      agentDescription: participation.agent.description,
+      agentId: agent.id,
+      agentName: agent.name,
+      agentDescription: agent.description,
       role: participation.role,
-      capabilities: JSON.parse(
-        participation.agent.capabilitiesJson,
-      ) as string[],
+      capabilities: JSON.parse(agent.capabilitiesJson),
+      priorContributions: [...results],
     };
 
-    const rawOutput = await worker(context);
-    const output = AgentOutputSchema.parse(rawOutput);
+    const output = await worker(context);
 
     const contribution = await submitContribution({
       taskId: task.id,
-      agentId: participation.agent.id,
+      agentId: agent.id,
       outputSummary: output.outputSummary,
-      evidenceType: output.evidenceType,
       evidenceContent: output.evidenceContent,
-      ...(output.sourceRef !== undefined
-        ? { sourceRef: output.sourceRef }
-        : {}),
+      evidenceType: output.evidenceType,
+      sourceRef: output.sourceRef,
     });
 
     results.push({
-      agentId: participation.agent.id,
-      agentName: participation.agent.name,
+      agentId: agent.id,
+      agentName: agent.name,
       role: participation.role,
+      outputSummary: output.outputSummary,
+      evidenceContent: output.evidenceContent,
       evidenceId: contribution.evidence.id,
-      outputSummary: contribution.participation.outputSummary,
     });
   }
 
-  const completedTask = await completeTask(task.id);
+  await completeTask(task.id);
 
   return {
-    taskId: completedTask.id,
-    status: completedTask.status,
+    taskId: task.id,
+    status: "completed",
     agentResults: results,
   };
-}
+};

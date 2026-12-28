@@ -32,6 +32,23 @@ export async function coordinateTask(input: CoordinationRequest) {
     })),
   );
 
+  console.log(
+    "COORDINATION DEBUG:",
+    JSON.stringify(
+      availableAgents.map(({ requirement, agents }) => ({
+        capability: requirement.capability,
+        candidates: agents.map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          status: agent.status,
+          capabilities: JSON.parse(agent.capabilitiesJson),
+        })),
+      })),
+      null,
+      2,
+    ),
+  );
+
   const selected: Array<{
     agentId: string;
     agentName: string;
